@@ -3,29 +3,40 @@ import { tailorResume } from "@/lib/ai/aiService";
 import { parseResumeBuffer } from "@/lib/files/parseResume";
 import { calculateATSScore, calculateOriginalAtsScore } from "@/lib/ats/atsScorer";
 import { generateDocx } from "@/lib/files/generateDocx";
+import { isModelOption } from "@/lib/ai/models";
+import { limitPublicRequest, resolveApiKey, toClientError } from "@/lib/ai/publicApi";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
 // Public, no-auth, no-DB endpoint.
+// Header: x-anthropic-api-key — the visitor's own key (required on the public deployment).
 // Inputs (multipart or JSON):
 //   - resume: file (docx/pdf)  OR  resumeText: string
 //   - jdText: string
 //   - userPrompt?: string                (optional refinement instructions)
 //   - previousTailored?: string|object   (optional - previous tailored JSON to refine)
+//   - model?: one of MODEL_OPTIONS        (optional - defaults to Claude Opus 5.5)
 // Output: { tailored, ats, atsDetail, docxBase64, docxFilename }
 export async function POST(req: NextRequest) {
+  const limited = await limitPublicRequest(req, "tailor");
+  if (limited) return limited;
+  const resolved = resolveApiKey(req);
+  if ("response" in resolved) return resolved.response;
+
   try {
     const ct = req.headers.get("content-type") || "";
     let resumeText = "";
     let jdText = "";
     let userPrompt = "";
     let previousTailored: any = undefined;
+    let model: unknown = undefined;
 
     if (ct.includes("multipart/form-data")) {
       const form = await req.formData();
       jdText = String(form.get("jdText") || "").trim();
       userPrompt = String(form.get("userPrompt") || "").trim();
+      model = form.get("model") || undefined;
       const prev = String(form.get("previousTailored") || "").trim();
       if (prev) {
         try { previousTailored = JSON.parse(prev); } catch { /* ignore */ }
@@ -50,6 +61,7 @@ export async function POST(req: NextRequest) {
       jdText = String(body.jdText || "").trim();
       userPrompt = String(body.userPrompt || "").trim();
       previousTailored = body.previousTailored;
+      model = body.model;
     }
 
     if (resumeText.length < 50) {
@@ -65,6 +77,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (model !== undefined && !isModelOption(model)) {
+      return NextResponse.json({ error: "Unknown model" }, { status: 400 });
+    }
+
     const before = calculateOriginalAtsScore(resumeText, jdText);
 
     // Single AI pass — fast model, no retry loop. The system prompt + grounding rules already
@@ -75,6 +91,8 @@ export async function POST(req: NextRequest) {
       jdText,
       edits: previousTailored,
       userPrompt: userPrompt || undefined,
+      apiKey: resolved.key,
+      model: isModelOption(model) ? model : undefined,
     });
     const after = calculateATSScore(tailored, jdText);
 
@@ -94,11 +112,10 @@ export async function POST(req: NextRequest) {
       docxBase64,
       docxFilename: `tailored-resume-${Date.now()}.docx`,
     });
-  } catch (err: any) {
-    console.error("[quick-tailor] error:", err?.message || err);
-    return NextResponse.json(
-      { error: err?.message || "Failed to tailor resume" },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    const { status, message } = toClientError(err);
+    // Log status and message only: never the request headers (they carry the visitor's key).
+    console.error(`[quick-tailor] ${status}: ${message}`);
+    return NextResponse.json({ error: message }, { status });
   }
 }
