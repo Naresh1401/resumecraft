@@ -16,6 +16,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^0.0.56",
     "@ai-sdk/openai": "^0.0.66",
+    "@anthropic-ai/sdk": "^1.18.0",
     "@aws-sdk/client-s3": "^3.658.0",
     "@aws-sdk/s3-request-presigner": "^3.658.0",
     "@hookform/resolvers": "^3.9.0",
@@ -53,7 +54,7 @@
     "helmet": "^8.0.0",
     "lucide-react": "^0.445.0",
     "mammoth": "^1.8.0",
-    "next": "14.2.13",
+    "next": "14.2.35",
     "next-auth": "5.0.0-beta.20",
     "next-themes": "^0.3.0",
     "nodemailer": "^6.9.15",
@@ -70,7 +71,7 @@
     "tailwind-merge": "^2.5.2",
     "tailwindcss-animate": "^1.0.7",
     "uuid": "^10.0.0",
-    "zod": "^3.23.8",
+    "zod": "^3.25.76",
     "zustand": "^4.5.5"
   },
   "devDependencies": {
@@ -84,7 +85,7 @@
     "@types/uuid": "^10.0.0",
     "autoprefixer": "^10.4.20",
     "eslint": "^8.57.0",
-    "eslint-config-next": "14.2.13",
+    "eslint-config-next": "14.2.35",
     "postcss": "^8.4.45",
     "prisma": "^5.20.0",
     "tailwindcss": "^3.4.11",
