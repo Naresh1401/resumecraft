@@ -2,7 +2,7 @@
 
 AI-powered resume tailoring SaaS. Upload a resume + a job description, and get back an ATS-optimized rewrite, scored by a custom ATS engine, plus an AI-drafted recruiter outreach email — all wrapped in a polished Next.js app with admin controls, audit logging, RBAC, and an API.
 
-> Built end-to-end: Next.js 14 (App Router), TypeScript, Tailwind, ShadCN-style primitives, NextAuth v5, Prisma + PostgreSQL, Redis (rate limiting), AWS S3 (file storage with local FS fallback), Nodemailer (with `jsonTransport` fallback), the `ai` SDK + `@ai-sdk/openai`, Recharts, Framer Motion, TipTap-style inline editing, diff-match-patch, Puppeteer + `docx` for exports.
+> Built end-to-end: Next.js 14 (App Router), TypeScript, Tailwind, ShadCN-style primitives, NextAuth v5, Prisma + PostgreSQL, Redis (rate limiting), AWS S3 (file storage with local FS fallback), Nodemailer (with `jsonTransport` fallback), the Anthropic TypeScript SDK (Claude, structured outputs) and the `ai` SDK, Recharts, Framer Motion, TipTap-style inline editing, diff-match-patch, Puppeteer + `docx` for exports.
 
 ---
 
@@ -34,7 +34,7 @@ AI-powered resume tailoring SaaS. Upload a resume + a job description, and get b
 - Node 20+
 - pnpm 9+
 - PostgreSQL 15 (or use the included Docker Compose)
-- An `OPENAI_API_KEY`
+- An Anthropic API key (`ANTHROPIC_API_KEY`), or paste your own key into the page
 
 ### 1. Install
 ```bash
@@ -44,7 +44,7 @@ pnpm install
 ### 2. Configure environment
 ```bash
 cp apps/web/.env.example apps/web/.env
-# edit apps/web/.env  →  set DATABASE_URL, NEXTAUTH_SECRET, OPENAI_API_KEY at minimum
+# edit apps/web/.env  →  set DATABASE_URL, NEXTAUTH_SECRET, ANTHROPIC_API_KEY at minimum
 ```
 
 ### 3. Database
@@ -170,8 +170,10 @@ See [`apps/web/.env.example`](apps/web/.env.example). Highlights:
 | `DATABASE_URL` | ✅ | PostgreSQL |
 | `NEXTAUTH_SECRET` | ✅ | `openssl rand -base64 32` |
 | `NEXTAUTH_URL` | ✅ | e.g. `http://localhost:3000` |
-| `OPENAI_API_KEY` | ✅ | for AI tailoring + email |
-| `OPENAI_MODEL` |  | default `gpt-4o` |
+| `ANTHROPIC_API_KEY` | ✅ | server key for local use and the logged-in app (never used on the public site) |
+| `AI_MODEL` |  | model for requests that use the server key |
+| `REQUIRE_USER_API_KEY` |  | `true` makes every visitor bring their own key (public site) |
+| `NEXT_PUBLIC_SHOWCASE_MODE` |  | `true` at **build** time: landing page + quick tailor only, no login or database |
 | `AWS_*` |  | omit to use local `.uploads/` directory |
 | `UPSTASH_REDIS_*` |  | omit to use in-memory limiter |
 | `SMTP_*` |  | omit to use Nodemailer `jsonTransport` (dev) |
@@ -203,6 +205,23 @@ See [`apps/web/.env.example`](apps/web/.env.example). Highlights:
 | `?` | Show shortcut help |
 
 ---
+
+## 🌐 Public site: bring your own key
+
+The public deployment runs in showcase mode: just the single-page tailor, with no login and no database. Every visitor pastes their own Anthropic API key and picks a model (Claude Opus 5.5 by default, or Sonnet 5.5 / Haiku 5.5), so usage is billed to their own account.
+
+- The key is kept in the visitor's browser (`sessionStorage`, or `localStorage` if they tick *Remember on this device*) and sent with each request in the `x-anthropic-api-key` header over HTTPS.
+- The server passes it to Anthropic for that request only. It is never stored or logged, and the server's own `ANTHROPIC_API_KEY` is never used for visitors.
+- **Test key** calls `POST /api/key-check`, which lists models (free) to confirm Anthropic accepts the key.
+- A soft per-IP limit (`MAX_TAILOR_REQUESTS_PER_HOUR`, 30 on Render) protects the free instance's CPU.
+
+### Deploy on Render
+
+[`render.yaml`](render.yaml) describes the service (free plan, Docker, health check at `/api/health`):
+
+1. In the Render dashboard choose **New → Blueprint** and select this repository.
+2. Accept the defaults. Render generates `NEXTAUTH_SECRET`; do **not** add an `ANTHROPIC_API_KEY`.
+3. Open the `.onrender.com` URL once the deploy is live. Free instances sleep after inactivity, so the first visit can take about a minute.
 
 ## 🐳 Docker
 

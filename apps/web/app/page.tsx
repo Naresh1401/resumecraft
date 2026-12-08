@@ -5,8 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Sparkles, Upload, Download, Loader2, Github, FileText, Wand2 } from "lucide-react";
+import { ApiKeyCard, useApiKeySettings } from "@/components/byok/ApiKeyCard";
+import { API_KEY_HEADER } from "@/lib/ai/models";
 
 const REPO_URL = "https://github.com/Naresh1401/resumecraft";
+// On the public deployment every visitor brings their own key.
+const KEY_REQUIRED = process.env.NEXT_PUBLIC_SHOWCASE_MODE === "true";
 
 type Result = {
   tailored: any;
@@ -16,6 +20,7 @@ type Result = {
 };
 
 export default function Page() {
+  const keySettings = useApiKeySettings();
   const [resumeFile, setResumeFile] = useState<File | null>(null);
   const [resumeText, setResumeText] = useState("");
   const [jdText, setJdText] = useState("");
@@ -30,8 +35,14 @@ export default function Page() {
   const [refinePrompt, setRefinePrompt] = useState("");
 
   async function callApi(fd: FormData) {
-    const res = await fetch("/api/quick-tailor", { method: "POST", body: fd });
-    const data = await res.json();
+    fd.append("model", keySettings.model);
+    const key = keySettings.apiKey.trim();
+    const res = await fetch("/api/quick-tailor", {
+      method: "POST",
+      body: fd,
+      headers: key ? { [API_KEY_HEADER]: key } : {},
+    });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error || "Tailoring failed");
     return data as Result;
   }
@@ -41,6 +52,10 @@ export default function Page() {
     setError(null);
     setResult(null);
 
+    if (KEY_REQUIRED && !keySettings.apiKey.trim()) {
+      setError("Add your Anthropic API key first (top of the form).");
+      return;
+    }
     if (!resumeFile && resumeText.trim().length < 50) {
       setError("Upload a resume file or paste at least 50 characters of resume text.");
       return;
@@ -131,10 +146,12 @@ export default function Page() {
       <section className="container py-10 max-w-3xl">
         <h1 className="text-3xl font-bold tracking-tight">Tailor your resume in seconds</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Upload your resume + paste a job description. AI rewrites it for ATS and gives you a ready-to-send .docx.
+          Upload your resume + paste a job description. Claude rewrites it for ATS and gives you a ready-to-send .docx.
         </p>
 
         <form onSubmit={onSubmit} className="mt-8 space-y-6">
+          <ApiKeyCard settings={keySettings} required={KEY_REQUIRED} />
+
           <Card>
             <CardContent className="p-6 space-y-3">
               <label className="block text-sm font-medium">1. Your resume</label>
@@ -204,7 +221,7 @@ export default function Page() {
           <Button type="submit" size="lg" disabled={loading} className="w-full">
             {loading ? (
               <>
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Tailoring (~10 sec)...
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Tailoring (can take up to a minute)...
               </>
             ) : (
               <>

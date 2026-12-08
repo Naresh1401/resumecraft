@@ -16,6 +16,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+# NEXT_PUBLIC_* values are baked in at build time. Render passes a service's environment
+# variables to the build as build args, so render.yaml can switch on showcase mode here.
+ARG NEXT_PUBLIC_SHOWCASE_MODE
+ENV NEXT_PUBLIC_SHOWCASE_MODE=${NEXT_PUBLIC_SHOWCASE_MODE}
 RUN pnpm prisma generate
 RUN pnpm build
 
@@ -30,6 +34,8 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next ./.next
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
+# next start reads next.config.js at runtime (image settings, server packages).
+COPY --from=builder /app/next.config.js ./next.config.js
 COPY --from=builder /app/prisma ./prisma
 
 USER nextjs

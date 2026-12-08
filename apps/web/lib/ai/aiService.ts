@@ -1,7 +1,11 @@
 import { anthropic } from "@ai-sdk/anthropic";
 import { generateObject, generateText, streamText } from "ai";
+import Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { z } from "zod/v4";
 import { TailoredResumeSchema, EmailDraftSchema } from "@/lib/validators";
 import type { TailoredResume } from "@/lib/validators";
+import { DEFAULT_MODEL } from "@/lib/ai/models";
 
 const MODEL = process.env.AI_MODEL || "claude-opus-4-5";
 
@@ -113,25 +117,143 @@ function extractJson<T = any>(text: string): T {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
+// Schema sent to Claude as a structured output. It mirrors TailoredResumeSchema with two
+// differences the structured-outputs API needs: skills are a list of {category, skills}
+// (map-shaped objects are not accepted), and there are no min/max limits (the SDK would
+// reject a whole resume over one extra competency). toTailoredResume() converts back.
+const TailorOutputSchema = z.object({
+  personalInfo: z
+    .object({
+      name: z.string(),
+      email: z.string(),
+      phone: z.string(),
+      location: z.string(),
+      links: z.array(z.string()),
+    })
+    .describe("Candidate header, copied VERBATIM from the original resume. Use empty strings for fields the original does not have."),
+  summary: z.string().describe("Elaborated 5-7 sentence (80-130 word) professional summary tailored to the target role."),
+  coreCompetencies: z.array(z.string()).describe("Up to 12 short chips."),
+  technicalSkills: z
+    .array(z.object({ category: z.string(), skills: z.array(z.string()) }))
+    .describe("Skills the candidate actually has, grouped by category (Languages, Frameworks, Cloud, Tools, Databases, Methodologies)."),
+  experience: z.array(
+    z.object({ company: z.string(), title: z.string(), dates: z.string(), bullets: z.array(z.string()) }),
+  ),
+  education: z.array(z.object({ institution: z.string(), degree: z.string(), year: z.string() })),
+  certifications: z.array(z.string()),
+  projects: z.array(z.object({ name: z.string(), description: z.string(), technologies: z.array(z.string()) })),
+  atsScore: z.number().describe("0-100"),
+  atsBreakdown: z.object({
+    keywordMatch: z.number().describe("0-40"),
+    sectionScore: z.number().describe("0-20"),
+    actionVerbScore: z.number().describe("0-20"),
+    formatScore: z.number().describe("0-10"),
+    readabilityScore: z.number().describe("0-10"),
+  }),
+  changesMade: z.array(z.string()),
+  matchedKeywords: z.array(z.string()),
+  missingKeywords: z.array(z.string()),
+});
+
+type TailorOutput = z.infer<typeof TailorOutputSchema>;
+
+const clamp = (n: number, max: number) => Math.min(max, Math.max(0, Number.isFinite(n) ? n : 0));
+
+function toTailoredResume(o: TailorOutput): TailoredResume {
+  const technicalSkills: Record<string, string[]> = {};
+  for (const group of o.technicalSkills) {
+    const category = group.category.trim();
+    if (category && group.skills.length) technicalSkills[category] = group.skills;
+  }
+  const b = o.atsBreakdown;
+  return TailoredResumeSchema.parse({
+    ...o,
+    technicalSkills,
+    coreCompetencies: o.coreCompetencies.slice(0, 12),
+    atsScore: clamp(o.atsScore, 100),
+    atsBreakdown: {
+      keywordMatch: clamp(b.keywordMatch, 40),
+      sectionScore: clamp(b.sectionScore, 20),
+      actionVerbScore: clamp(b.actionVerbScore, 20),
+      formatScore: clamp(b.formatScore, 10),
+      readabilityScore: clamp(b.readabilityScore, 10),
+    },
+  });
+}
+
+// Claude Opus 5.5 and Sonnet 5.5 accept the server-side refusal fallback; Haiku 5.5 does not.
+const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
+// Models where we set effort explicitly (Opus 5.5 and Haiku 5.5 default to medium, Sonnet 5.5 to high).
+const EFFORT_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+
+/** An error with a message that is safe to show the visitor, plus the HTTP status to use. */
+export class TailorError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export async function tailorResume(opts: {
   resumeText: string;
   jdText: string;
   edits?: any;
   userPrompt?: string;
+  /** Visitor's own key. When omitted the SDK falls back to the server's ANTHROPIC_API_KEY. */
+  apiKey?: string;
+  model?: string;
 }): Promise<TailoredResume> {
-  // Structured output via Zod — model is constrained to produce schema-valid JSON.
-  // Low temperature + explicit grounding rules in the prompt keep outputs faithful to the input.
-  const { object } = await generateObject({
-    model: anthropic(MODEL),
-    schema: TailoredResumeSchema,
-    schemaName: "TailoredResume",
-    schemaDescription: "ATS-optimized tailored resume that strictly preserves all factual data from the original.",
+  const model = opts.model || process.env.AI_MODEL || DEFAULT_MODEL;
+  const client = new Anthropic(opts.apiKey ? { apiKey: opts.apiKey } : {});
+
+  // Structured output: Claude's reply is constrained to TailorOutputSchema. We call create()
+  // rather than parse() so stop_reason can be checked before the JSON is parsed: a reply cut
+  // off at max_tokens is incomplete JSON, and parse() would throw before we could say why.
+  const format = betaZodOutputFormat(TailorOutputSchema);
+  const message = await client.beta.messages.create({
+    model,
+    max_tokens: 16000,
     system: TAILOR_SYSTEM,
-    prompt: tailorUserPrompt(opts.resumeText, opts.jdText, opts.edits, opts.userPrompt),
-    temperature: 0.2,
-    maxRetries: 0,
+    messages: [
+      { role: "user", content: tailorUserPrompt(opts.resumeText, opts.jdText, opts.edits, opts.userPrompt) },
+    ],
+    output_config: {
+      format,
+      ...(EFFORT_MODELS.has(model) ? { effort: "medium" as const } : {}),
+    },
+    ...(FALLBACK_MODELS.has(model)
+      ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
+      : {}),
   });
-  return object;
+
+  if (message.stop_reason === "refusal") {
+    const why = message.stop_details?.explanation;
+    throw new TailorError(422, `Claude declined to tailor this resume${why ? `: ${why}` : "."}`);
+  }
+  if (message.stop_reason === "max_tokens") {
+    throw new TailorError(502, "The tailored resume was cut off at the output limit. Try a shorter resume.");
+  }
+
+  // If a fallback model took over, only the text after the last fallback block is its answer.
+  const lastFallback = message.content.map((b) => b.type).lastIndexOf("fallback");
+  const text = message.content
+    .slice(lastFallback + 1)
+    .flatMap((b) => (b.type === "text" ? [b.text] : []))
+    .join("");
+
+  let output: TailorOutput;
+  try {
+    output = format.parse(text);
+  } catch {
+    throw new TailorError(502, "Claude's reply did not match the resume format. Please try again.");
+  }
+  try {
+    return toTailoredResume(output);
+  } catch {
+    throw new TailorError(502, "Claude returned an incomplete resume (for example an empty summary). Please try again.");
+  }
 }
 
 export function streamTailorResume(opts: { resumeText: string; jdText: string; edits?: any; userPrompt?: string }) {

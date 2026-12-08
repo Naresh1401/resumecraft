@@ -1,0 +1,31 @@
+# Render Blueprint for the public ResumeCraft site: the quick-tailor page only, where every
+# visitor brings their own Anthropic API key. Login, database pages and their APIs stay off.
+# Create it in the Render dashboard: New > Blueprint > select this repository.
+services:
+  - type: web
+    name: resumecraft
+    runtime: docker
+    plan: free
+    rootDir: apps/web
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      # Baked in at build time (Render passes env vars to the Docker build as build args).
+      - key: NEXT_PUBLIC_SHOWCASE_MODE
+        value: "true"
+      # Checked at runtime: visitors must send their own key; no server key is ever used.
+      # Do not add ANTHROPIC_API_KEY to this service.
+      - key: REQUIRE_USER_API_KEY
+        value: "true"
+      # NextAuth still answers /api/auth/session on page load, so it needs a secret.
+      - key: NEXTAUTH_SECRET
+        generateValue: true
+      - key: AUTH_TRUST_HOST
+        value: "true"
+      # Soft per-IP limit on tailoring requests, to protect the free instance's CPU.
+      - key: MAX_TAILOR_REQUESTS_PER_HOUR
+        value: "30"
+      - key: PORT
+        value: "10000"
